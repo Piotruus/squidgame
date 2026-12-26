@@ -2,6 +2,14 @@ package pl.squid;
 
 import org.bukkit.*;
 import org.bukkit.command.*;
+import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.event.block.Action;
+import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.block.BlockPlaceEvent;
+import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.inventory.EquipmentSlot;
+import org.bukkit.inventory.meta.BookMeta;
+import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.entity.*;
 import org.bukkit.event.*;
 import org.bukkit.event.entity.*;
@@ -17,6 +25,10 @@ import org.bukkit.util.Vector;
 import org.joml.Quaternionf;
 import org.joml.Vector3f;
 
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.*;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -37,6 +49,7 @@ public class CzerwoneZielone extends JavaPlugin implements Listener {
         saveDefaultConfig();
         getServer().getPluginManager().registerEvents(this, this);
         petla = getServer().getScheduler().runTaskTimer(this, this::tick, 1L, 1L);
+        getServer().getOnlinePlayers().forEach(this::synchronizuj);
     }
 
     @Override
@@ -251,6 +264,8 @@ public class CzerwoneZielone extends JavaPlugin implements Listener {
         druzyna().removeEntry(p.getName());
         if (tryb != null) p.setGameMode(tryb);
         if (naSpawn) p.teleport(spawn());
+        // przy wylaczaniu pluginu eventy nie dzialaja, wiec sprawdzamy tez recznie
+        if (naSpawn) synchronizuj(p);
     }
 
     private void koniec(boolean wyniki) {
@@ -321,13 +336,150 @@ public class CzerwoneZielone extends JavaPlugin implements Listener {
         if (l != null && l.getWorld() != null) l.getChunk().removePluginChunkTicket(this);
     }
 
+    // ---------- osobny ekwipunek w swiecie minigry ----------
+    private boolean wSwiecie(Player p) {
+        return p.getWorld().getName().equalsIgnoreCase(getConfig().getString("swiat", "squidgame"));
+    }
+
+    private File plik(Player p) { return new File(getDataFolder(), "ekwipunki/" + p.getUniqueId() + ".yml"); }
+
+    /** Plik istnieje = normalne itemy gracza sa schowane. Nigdy go nie nadpisujemy. */
+    private void synchronizuj(Player p) {
+        File f = plik(p);
+        if (wSwiecie(p)) {
+            if (!f.exists()) {
+                p.closeInventory();
+                if (!zapisz(p, f)) {
+                    msg(p, "Nie udalo sie zapisac ekwipunku, zglos to adminowi.");
+                    return;
+                }
+                p.getInventory().clear();
+                p.setLevel(0);
+                p.setExp(0f);
+                dajItemy(p);
+                p.saveData();
+            } else {
+                dajItemy(p);
+            }
+        } else if (f.exists()) {
+            przywroc(p, f);
+        }
+    }
+
+    private boolean zapisz(Player p, File f) {
+        YamlConfiguration y = new YamlConfiguration();
+        y.set("itemy", Arrays.asList(p.getInventory().getContents()));
+        y.set("level", p.getLevel());
+        y.set("exp", (double) p.getExp());
+        try {
+            File tmp = new File(f.getPath() + ".tmp");
+            y.save(tmp);
+            Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            return true;
+        } catch (IOException ex) {
+            getLogger().severe("Zapis ekwipunku " + p.getName() + ": " + ex.getMessage());
+            return false;
+        }
+    }
+
+    private void przywroc(Player p, File f) {
+        YamlConfiguration y = new YamlConfiguration();
+        try {
+            y.load(f);
+        } catch (Exception ex) {
+            getLogger().severe("Odczyt ekwipunku " + p.getName() + ": " + ex.getMessage());
+            return;
+        }
+        List<?> lista = y.getList("itemy");
+        if (lista == null) return;
+        p.closeInventory();
+        p.getInventory().clear();
+        p.getInventory().setContents(lista.toArray(new ItemStack[0]));
+        p.setLevel(y.getInt("level"));
+        p.setExp((float) y.getDouble("exp"));
+        p.saveData();
+        if (!f.delete()) getLogger().severe("Nie mozna usunac " + f.getPath());
+    }
+
+    private NamespacedKey klucz() { return new NamespacedKey(this, "item"); }
+
+    private ItemStack item(Material mat, String nazwa, String typ) {
+        ItemStack it = new ItemStack(mat);
+        ItemMeta m = it.getItemMeta();
+        m.setDisplayName(nazwa);
+        m.getPersistentDataContainer().set(klucz(), PersistentDataType.STRING, typ);
+        it.setItemMeta(m);
+        return it;
+    }
+
+    private void dajItemy(Player p) {
+        ItemStack ksiazka = item(Material.WRITTEN_BOOK, ChatColor.YELLOW + "Zasady gry", "zasady");
+        BookMeta b = (BookMeta) ksiazka.getItemMeta();
+        b.setTitle("Zasady");
+        b.setAuthor("SquidGame");
+        b.addPage("CZERWONE, ZIELONE\n\nZielone: biegnij.\nCzerwone: stoj.\n\nRuszysz sie przy lalce = odpadasz.",
+                "Chowaj sie za sianem.\n\nDobiegnij do mety przed koncem czasu.");
+        ksiazka.setItemMeta(b);
+        p.getInventory().setItem(0, item(Material.LIME_DYE, ChatColor.GREEN + "Dolacz do gry", "join"));
+        p.getInventory().setItem(4, ksiazka);
+        p.getInventory().setItem(8, item(Material.RED_DYE, ChatColor.RED + "Wyjdz", "leave"));
+    }
+
+    @EventHandler public void wejscie(PlayerJoinEvent e) { synchronizuj(e.getPlayer()); }
+    @EventHandler public void zmianaSwiata(PlayerChangedWorldEvent e) {
+        Player p = e.getPlayer();
+        if (!wSwiecie(p) && gra(p)) usun(p.getUniqueId(), false);
+        synchronizuj(p);
+    }
+    @EventHandler public void odrodzenie(PlayerRespawnEvent e) {
+        getServer().getScheduler().runTask(this, () -> synchronizuj(e.getPlayer()));
+    }
+    @EventHandler public void klik(PlayerInteractEvent e) {
+        Player p = e.getPlayer();
+        if (!wSwiecie(p) || e.getHand() != EquipmentSlot.HAND || e.getItem() == null || !e.getItem().hasItemMeta()) return;
+        if (e.getAction() != Action.RIGHT_CLICK_AIR && e.getAction() != Action.RIGHT_CLICK_BLOCK) return;
+        String typ = e.getItem().getItemMeta().getPersistentDataContainer().get(klucz(), PersistentDataType.STRING);
+        if (typ == null || typ.equals("zasady")) return;
+        e.setCancelled(true);
+        // tick pozniej, bo teleport w trakcie klikniecia bywa zawodny
+        getServer().getScheduler().runTask(this, () -> {
+            if (typ.equals("join")) {
+                if (!gra(p)) dolacz(p);
+            } else if (gra(p)) {
+                usun(p.getUniqueId(), true);
+            } else {
+                p.teleport(spawn());
+            }
+        });
+    }
+
+    private boolean zablokowany(Entity e) {
+        return e instanceof Player p && wSwiecie(p) && p.getGameMode() != GameMode.CREATIVE;
+    }
+
+    @EventHandler public void smiercWSwiecie(PlayerDeathEvent e) {
+        if (!wSwiecie(e.getEntity())) return;
+        e.setKeepInventory(true);
+        e.setKeepLevel(true);
+        e.getDrops().clear();
+        e.setDroppedExp(0);
+    }
+    @EventHandler public void klikEq(InventoryClickEvent e) { if (zablokowany(e.getWhoClicked())) e.setCancelled(true); }
+    @EventHandler public void zamiana(PlayerSwapHandItemsEvent e) { if (zablokowany(e.getPlayer())) e.setCancelled(true); }
+    @EventHandler public void rzut(PlayerDropItemEvent e) { if (zablokowany(e.getPlayer())) e.setCancelled(true); }
+    @EventHandler public void podnies(EntityPickupItemEvent e) { if (zablokowany(e.getEntity())) e.setCancelled(true); }
+    @EventHandler public void niszcz(BlockBreakEvent e) { if (zablokowany(e.getPlayer())) e.setCancelled(true); }
+    @EventHandler public void stawiaj(BlockPlaceEvent e) { if (zablokowany(e.getPlayer())) e.setCancelled(true); }
+
     // ---------- blokady ----------
     private boolean gra(Entity e) { return gracze.contains(e.getUniqueId()); }
 
     @EventHandler public void quit(PlayerQuitEvent e) { if (gra(e.getPlayer())) usun(e.getPlayer().getUniqueId(), true); }
     @EventHandler public void smierc(PlayerDeathEvent e) { if (gra(e.getEntity())) usun(e.getEntity().getUniqueId(), false); }
     @EventHandler public void obrazenia(EntityDamageEvent e) { if (gra(e.getEntity())) e.setCancelled(true); }
-    @EventHandler public void uzycie(PlayerInteractEvent e) { if (gra(e.getPlayer())) e.setCancelled(true); }
+    @EventHandler public void uzycie(PlayerInteractEvent e) {
+        if (gra(e.getPlayer()) && (e.getItem() == null || e.getItem().getType() != Material.WRITTEN_BOOK)) e.setCancelled(true);
+    }
     @EventHandler public void wyrzut(PlayerDropItemEvent e) { if (gra(e.getPlayer())) e.setCancelled(true); }
     @EventHandler public void elytra(EntityToggleGlideEvent e) { if (e.isGliding() && gra(e.getEntity())) e.setCancelled(true); }
     @EventHandler public void teleport(PlayerTeleportEvent e) {
