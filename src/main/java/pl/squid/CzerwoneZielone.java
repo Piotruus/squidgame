@@ -42,7 +42,9 @@ public class CzerwoneZielone extends JavaPlugin implements Listener {
     private final Map<UUID, GameMode> tryby = new HashMap<>();
     private ItemDisplay lalka;
     private BukkitTask petla;
-    private int tickiFazy, dlugoscFazy, tickiRundy, tickiOdliczania, liczbaNaStarcie;
+    private int tickiFazy, dlugoscFazy, tickiRundy, tickiOdliczania;
+    private final Set<UUID> uczestnicy = new LinkedHashSet<>();
+    private final List<UUID> podium = new ArrayList<>();
 
     @Override
     public void onEnable() {
@@ -170,7 +172,9 @@ public class CzerwoneZielone extends JavaPlugin implements Listener {
             if (gracze.isEmpty()) { koniec(false); return; }
             if (tickiOdliczania % 20 == 0) tytul(ChatColor.YELLOW + "" + (tickiOdliczania / 20), "Przygotuj sie");
             if (tickiOdliczania-- <= 0) {
-                liczbaNaStarcie = gracze.size();
+                uczestnicy.clear();
+                uczestnicy.addAll(gracze);
+                podium.clear();
                 tickiRundy = getConfig().getInt("czas-rundy-sekund") * 20;
                 zielone();
             }
@@ -270,8 +274,12 @@ public class CzerwoneZielone extends JavaPlugin implements Listener {
                 naMecie.add(p.getUniqueId());
                 msg(p, "Dotarles do mety! Miejsce: " + naMecie.size());
                 p.playSound(p.getLocation(), Sound.UI_TOAST_CHALLENGE_COMPLETE, 1f, 1f);
-                if (naMecie.size() == 1) nagroda("pierwszy", p.getName());
-                else nagroda("meta", p.getName());
+                if (podium.size() < 3 && !podium.contains(p.getUniqueId())) {
+                    podium.add(p.getUniqueId());
+                    oglos(MEDALE[podium.size() - 1] + " " + ChatColor.BOLD + p.getName() + ChatColor.WHITE + " na mecie!");
+                    fajerwerk(p.getLocation());
+                    kolejkuj(p.getUniqueId(), "miejsce" + podium.size());
+                }
             }
         }
     }
@@ -280,7 +288,6 @@ public class CzerwoneZielone extends JavaPlugin implements Listener {
         p.getWorld().spawnParticle(Particle.FLAME, p.getLocation().add(0, 1, 0), 30, 0.3, 0.5, 0.3, 0.05);
         p.playSound(p.getLocation(), Sound.ENTITY_FIREWORK_ROCKET_BLAST, 1f, 0.6f);
         msg(p, "Odpadasz! " + powod);
-        if (liczbaNaStarcie >= 5) nagroda("udzial", p.getName());
         usun(p.getUniqueId(), true);
     }
 
@@ -300,20 +307,89 @@ public class CzerwoneZielone extends JavaPlugin implements Listener {
 
     private void koniec(boolean wyniki) {
         if (wyniki) {
-            String kto = naMecie.isEmpty() ? "nikt" : getServer().getOfflinePlayer(naMecie.iterator().next()).getName();
-            getServer().broadcastMessage(ChatColor.GOLD + "[SquidGame] Koniec! Wygrywa: " + kto);
             for (Player p : online()) if (!naMecie.contains(p.getUniqueId())) eliminuj(p, "Koniec czasu.");
+            ogloszenieWynikow();
+            for (UUID id : uczestnicy) kolejkuj(id, "kazdy");
         }
+        uczestnicy.clear();
         stan = Stan.LOBBY;
         for (UUID id : new ArrayList<>(gracze)) usun(id, true);
         naMecie.clear();
         obrocLalke(0f);
     }
 
-    private void nagroda(String typ, String nick) {
-        for (String cmd : getConfig().getStringList("nagrody." + typ)) {
-            getServer().dispatchCommand(getServer().getConsoleSender(), cmd.replace("%player%", nick));
+    // ---------- nagrody ----------
+    private static final String[] MEDALE = {
+            ChatColor.GOLD + "\u2605 1. MIEJSCE",
+            ChatColor.GRAY + "\u2605 2. MIEJSCE",
+            ChatColor.DARK_RED + "\u2605 3. MIEJSCE"};
+
+    private List<String> komendyNagrody(String typ) {
+        String klucz = "skrzynie." + typ;
+        if (getConfig().contains(klucz, true)) return getConfig().getStringList(klucz);
+        List<String> skrzynie = switch (typ) {
+            case "miejsce1" -> List.of("skarbow 1", "epicka 2", "eventow 2");
+            case "miejsce2" -> List.of("epicka 1", "eventow 1", "rzadka 2");
+            case "miejsce3" -> List.of("rzadka 2", "eventow 1");
+            default -> List.of("anarchiczna 2");
+        };
+        return skrzynie.stream().map(x -> "getcase give %player% " + x).toList();
+    }
+
+    private File plikNagrod() { return new File(getDataFolder(), "nagrody.yml"); }
+
+    /** Nagroda czeka na dysku, az gracz bedzie poza swiatem minigry. */
+    private void kolejkuj(UUID id, String typ) {
+        String nick = getServer().getOfflinePlayer(id).getName();
+        if (nick == null) return;
+        YamlConfiguration y = YamlConfiguration.loadConfiguration(plikNagrod());
+        List<String> lista = new ArrayList<>(y.getStringList(id.toString()));
+        for (String cmd : komendyNagrody(typ)) lista.add(cmd.replace("%player%", nick));
+        y.set(id.toString(), lista);
+        try { y.save(plikNagrod()); }
+        catch (IOException ex) { getLogger().severe("Nagrody " + nick + " " + typ + ": " + ex.getMessage()); }
+        Player p = getServer().getPlayer(id);
+        if (p != null) wydajPozniej(p);
+    }
+
+    private void wydajPozniej(Player p) {
+        if (isEnabled()) getServer().getScheduler().runTaskLater(this, () -> wydaj(p), 40L);
+    }
+
+    private void wydaj(Player p) {
+        if (!p.isOnline() || wSwiecie(p) || plik(p).exists()) return;
+        YamlConfiguration y = YamlConfiguration.loadConfiguration(plikNagrod());
+        List<String> lista = y.getStringList(p.getUniqueId().toString());
+        if (lista.isEmpty()) return;
+        y.set(p.getUniqueId().toString(), null);
+        try { y.save(plikNagrod()); }
+        catch (IOException ex) { getLogger().severe("Nagrody: " + ex.getMessage()); return; }
+        for (String cmd : lista) getServer().dispatchCommand(getServer().getConsoleSender(), cmd);
+        p.sendTitle(ChatColor.GOLD + "NAGRODY!", ChatColor.YELLOW + "Twoje skrzynie juz sa", 10, 60, 20);
+        p.playSound(p.getLocation(), Sound.UI_TOAST_CHALLENGE_COMPLETE, 1f, 1f);
+    }
+
+    private void ogloszenieWynikow() {
+        String linia = ChatColor.RED + "" + ChatColor.STRIKETHROUGH + "                                        ";
+        getServer().broadcastMessage(linia);
+        getServer().broadcastMessage(ChatColor.GREEN + "" + ChatColor.BOLD + "  CZERWONE, ZIELONE - WYNIKI");
+        if (podium.isEmpty()) getServer().broadcastMessage(ChatColor.GRAY + "  Nikt nie dobiegl do mety!");
+        for (int i = 0; i < podium.size(); i++) {
+            getServer().broadcastMessage("  " + MEDALE[i] + ChatColor.WHITE + "  " + getServer().getOfflinePlayer(podium.get(i)).getName());
         }
+        getServer().broadcastMessage(ChatColor.LIGHT_PURPLE + "  Kazdy uczestnik: 2x skrzynia anarchiczna");
+        getServer().broadcastMessage(linia);
+    }
+
+    private void fajerwerk(Location l) {
+        java.util.function.Consumer<Firework> ustaw = f -> {
+            var m = f.getFireworkMeta();
+            m.addEffect(FireworkEffect.builder().with(FireworkEffect.Type.STAR)
+                    .withColor(Color.YELLOW, Color.LIME).withFade(Color.RED).trail(true).build());
+            m.setPower(1);
+            f.setFireworkMeta(m);
+        };
+        l.getWorld().spawn(l.clone().add(0, 1, 0), Firework.class, ustaw);
     }
 
     private List<Player> online() {
@@ -391,8 +467,9 @@ public class CzerwoneZielone extends JavaPlugin implements Listener {
             } else {
                 dajItemy(p);
             }
-        } else if (f.exists()) {
-            przywroc(p, f);
+        } else {
+            if (f.exists()) przywroc(p, f);
+            wydajPozniej(p);
         }
     }
 
