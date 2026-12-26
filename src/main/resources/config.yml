@@ -1,0 +1,21 @@
+min-graczy: 2
+max-graczy: 30
+odliczanie-sekund: 30
+czas-rundy-sekund: 120
+zielone-sekund: [2, 6]
+czerwone-sekund: [2, 4]
+obrot-tickow: 20
+tolerancja-tickow: 10
+prog-ruchu: 0.12
+# polowa szerokosci areny (arena ze schematu ma 30 blokow)
+polowa-szerokosci: 15.5
+wysokosc-oczu-lalki: 5.0
+skala-lalki: 4.0
+# jesli lalka patrzy w zla strone, wpisz 180
+korekta-obrotu: 0.0
+custom-model-data: 1001
+# komendy z konsoli, %player% = nick
+nagrody:
+  pierwszy: ["eco give %player% 1000"]
+  meta: ["eco give %player% 250"]
+  udzial: ["eco give %player% 25"]

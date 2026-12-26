@@ -1,0 +1,12 @@
+name: CzerwoneZielone
+version: '1.0'
+main: pl.squid.CzerwoneZielone
+api-version: '1.20'
+commands:
+  squidgame:
+    description: Minigra Czerwone, Zielone
+    usage: /squidgame <join|leave|start|stop|setstart|setmeta|setlalka|setspawn|reload>
+    aliases: [sg]
+permissions:
+  squidgame.admin:
+    default: op
