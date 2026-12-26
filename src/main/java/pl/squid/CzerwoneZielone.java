@@ -50,6 +50,7 @@ public class CzerwoneZielone extends JavaPlugin implements Listener {
         getServer().getPluginManager().registerEvents(this, this);
         petla = getServer().getScheduler().runTaskTimer(this, this::tick, 1L, 1L);
         getServer().getOnlinePlayers().forEach(this::synchronizuj);
+        getServer().getScheduler().runTaskTimer(this, this::harmonogram, 20L, 20L);
     }
 
     @Override
@@ -115,7 +116,8 @@ public class CzerwoneZielone extends JavaPlugin implements Listener {
         p.teleport(l);
         druzyna().addEntry(p.getName());
         msg(p, "Dolaczyles (" + gracze.size() + ").");
-        if (stan == Stan.LOBBY && gracze.size() >= getConfig().getInt("min-graczy")) odliczaj(p);
+        if (stan == Stan.LOBBY && getConfig().getBoolean("auto-start-po-dolaczeniu", false)
+                && gracze.size() >= getConfig().getInt("min-graczy")) odliczaj(p);
     }
 
     private Team druzyna() {
@@ -131,6 +133,34 @@ public class CzerwoneZielone extends JavaPlugin implements Listener {
         stan = Stan.ODLICZANIE;
         tickiOdliczania = getConfig().getInt("odliczanie-sekund") * 20;
         postawLalke();
+    }
+
+    // ---------- starty o godzinach ----------
+    private String ostatniaMinuta = "";
+
+    private void harmonogram() {
+        List<String> godziny = getConfig().contains("godziny-startu", true)
+                ? getConfig().getStringList("godziny-startu") : List.of("10:00", "15:00", "21:00");
+        var teraz = java.time.ZonedDateTime.now(java.time.ZoneId.of("Europe/Warsaw"));
+        var format = java.time.format.DateTimeFormatter.ofPattern("HH:mm");
+        String minuta = teraz.format(format);
+        if (minuta.equals(ostatniaMinuta)) return;
+        ostatniaMinuta = minuta;
+        if (godziny.contains(teraz.plusMinutes(5).format(format))) oglos("Czerwone, Zielone za 5 minut! Wejdz i kliknij Dolacz.");
+        if (godziny.contains(teraz.plusMinutes(1).format(format))) oglos("Czerwone, Zielone za minute!");
+        if (!godziny.contains(minuta) || stan != Stan.LOBBY) return;
+        if (gracze.size() < getConfig().getInt("min-graczy")) {
+            oglos("Za malo graczy, runda odwolana.");
+            return;
+        }
+        stan = Stan.ODLICZANIE;
+        tickiOdliczania = getConfig().getInt("odliczanie-sekund") * 20;
+        postawLalke();
+        oglos("Startujemy!");
+    }
+
+    private void oglos(String t) {
+        getServer().broadcastMessage(ChatColor.RED + "[SquidGame] " + ChatColor.WHITE + t);
     }
 
     // ---------- petla gry ----------
@@ -470,6 +500,24 @@ public class CzerwoneZielone extends JavaPlugin implements Listener {
     @EventHandler public void podnies(EntityPickupItemEvent e) { if (zablokowany(e.getEntity())) e.setCancelled(true); }
     @EventHandler public void niszcz(BlockBreakEvent e) { if (zablokowany(e.getPlayer())) e.setCancelled(true); }
     @EventHandler public void stawiaj(BlockPlaceEvent e) { if (zablokowany(e.getPlayer())) e.setCancelled(true); }
+
+    // ---------- komendy w swiecie minigry ----------
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void komendy(PlayerCommandPreprocessEvent e) {
+        Player p = e.getPlayer();
+        if ((!wSwiecie(p) && !gra(p)) || p.hasPermission("squidgame.admin")) return;
+        String cmd = e.getMessage().substring(1).trim().toLowerCase(Locale.ROOT);
+        String pierwsza = cmd.split(" ")[0];
+        // logowanie musi dzialac, inaczej gracz utknie
+        if (List.of("login", "l", "register", "reg").contains(pierwsza)) return;
+        e.setCancelled(true);
+        if (cmd.equals("spawn") || cmd.equals("wyjscie") || cmd.equals("sg leave") || cmd.equals("squidgame leave")) {
+            if (gra(p)) usun(p.getUniqueId(), true);
+            else p.teleport(spawn());
+        } else {
+            msg(p, "Tutaj dziala tylko /wyjscie i /spawn.");
+        }
+    }
 
     // ---------- blokady ----------
     private boolean gra(Entity e) { return gracze.contains(e.getUniqueId()); }
